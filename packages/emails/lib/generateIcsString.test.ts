@@ -311,5 +311,98 @@ describe("generateIcsString", () => {
       expect(icsString).toContain("RRULE:COUNT=4;FREQ=WEEKLY;INTERVAL=1");
       expect(icsString).not.toContain("RECURRENCE-ID");
     });
+
+    test("keeps a series UID with $ characters exactly as it is", () => {
+      const event = buildCalendarEvent({
+        recurringSeriesOccurrence: { ...recurringSeriesOccurrence, iCalUID: "a$&b$'c$$@Cal.diy" },
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" }));
+
+      expect(icsString).toContain("UID:a$&b$'c$$@Cal.diy\r\nRECURRENCE-ID:20270402T130000Z\r\n");
+    });
+
+    test("adds RECURRENCE-ID after a series UID longer than one folded line", () => {
+      const iCalUID = `${"x".repeat(90)}@google.com`;
+      const event = buildCalendarEvent({
+        recurringSeriesOccurrence: { ...recurringSeriesOccurrence, iCalUID },
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" }));
+
+      expect(icsString).toContain(`UID:${iCalUID}\r\nRECURRENCE-ID:20270402T130000Z\r\n`);
+      expect(icsString.match(/RECURRENCE-ID/g)).toHaveLength(1);
+    });
+
+    test("drops seconds and milliseconds from RECURRENCE-ID", () => {
+      const event = buildCalendarEvent({
+        recurringSeriesOccurrence: { ...recurringSeriesOccurrence, recurrenceId: "2027-04-02T13:00:45.123Z" },
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" }));
+
+      expect(icsString).toContain("RECURRENCE-ID:20270402T130045Z\r\n");
+    });
+
+    test("keeps the occurrence's SEQUENCE so calendars accept the update", () => {
+      const event = buildCalendarEvent({
+        iCalSequence: 3,
+        recurringSeriesOccurrence,
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" }));
+
+      expect(icsString).toContain("SEQUENCE:3");
+    });
+
+    test("uses the series UID when the event has no iCalUID of its own", () => {
+      const event = buildCalendarEvent({
+        iCalUID: null,
+        uid: "own-uid",
+        recurringSeriesOccurrence,
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" }));
+
+      expect(icsString).toContain("UID:first-booking-uid@Cal.diy");
+      expect(icsString).not.toContain("UID:own-uid");
+    });
+
+    test("still hides the organizer email for an occurrence", () => {
+      const event = buildCalendarEvent({
+        hideOrganizerEmail: true,
+        organizer: buildPerson({ email: "host@example.com", name: "Host" }),
+        recurringSeriesOccurrence,
+        attendees: [buildPerson()],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CANCELLED" }));
+
+      expect(icsString).not.toContain("mailto:host@example.com");
+      expect(icsString).toContain("RECURRENCE-ID:20270402T130000Z");
+    });
+
+    test("lists every attendee in the occurrence's file", () => {
+      const event = buildCalendarEvent({
+        recurringSeriesOccurrence,
+        attendees: [
+          buildPerson({ email: "first@example.com" }),
+          buildPerson({ email: "second@example.com" }),
+        ],
+      });
+
+      const icsString = assertHasIcsString(generateIcsString({ event, status: "CONFIRMED" })).replace(
+        /\r\n\t/g,
+        ""
+      );
+
+      expect(icsString).toContain("mailto:first@example.com");
+      expect(icsString).toContain("mailto:second@example.com");
+    });
   });
 });

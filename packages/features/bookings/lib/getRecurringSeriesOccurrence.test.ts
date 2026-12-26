@@ -68,6 +68,85 @@ describe("getRecurrenceIdForOccurrence", () => {
   });
 });
 
+describe("getRecurrenceIdForOccurrence edge cases", () => {
+  const recurrenceIdFor = (
+    recurringEvent: { freq: number; interval: number },
+    seriesStart: string,
+    occurrenceStart: string
+  ) =>
+    getRecurrenceIdForOccurrence({
+      recurringEvent,
+      seriesStart: new Date(seriesStart),
+      occurrenceStart: new Date(occurrenceStart),
+    })?.toISOString() ?? null;
+
+  it("handles the autumn DST change in Europe/London", () => {
+    // 13:00 BST is 12:00 UTC; after 31 Oct 2027, 13:00 GMT is 13:00 UTC.
+    expect(recurrenceIdFor(WEEKLY, "2027-10-15T12:00:00Z", "2027-11-05T13:00:00Z")).toBe(
+      "2027-11-05T12:00:00.000Z"
+    );
+  });
+
+  it("handles the spring DST change in America/New_York", () => {
+    // 10:00 EST is 15:00 UTC; after 14 Mar 2027, 10:00 EDT is 14:00 UTC.
+    expect(recurrenceIdFor(WEEKLY, "2027-03-05T15:00:00Z", "2027-03-19T14:00:00Z")).toBe(
+      "2027-03-19T15:00:00.000Z"
+    );
+  });
+
+  it("handles a southern hemisphere DST change (Australia/Sydney)", () => {
+    // 10:00 AEDT is 23:00 UTC the day before; after 4 Apr 2027, 10:00 AEST is 00:00 UTC.
+    expect(recurrenceIdFor(WEEKLY, "2027-03-25T23:00:00Z", "2027-04-09T00:00:00Z")).toBe(
+      "2027-04-08T23:00:00.000Z"
+    );
+  });
+
+  it("handles a half-hour DST change (Australia/Lord_Howe)", () => {
+    // 10:00 at UTC+11 is 23:00 UTC; after 4 Apr 2027, 10:00 at UTC+10:30 is 23:30 UTC.
+    expect(recurrenceIdFor(WEEKLY, "2027-03-25T23:00:00Z", "2027-04-08T23:30:00Z")).toBe(
+      "2027-04-08T23:00:00.000Z"
+    );
+  });
+
+  it("handles a monthly series across DST", () => {
+    expect(recurrenceIdFor({ freq: 1, interval: 1 }, "2027-01-15T09:00:00Z", "2027-04-15T08:00:00Z")).toBe(
+      "2027-04-15T09:00:00.000Z"
+    );
+  });
+
+  it("handles a yearly series", () => {
+    expect(recurrenceIdFor({ freq: 0, interval: 1 }, "2027-06-01T09:00:00Z", "2029-06-01T09:00:00Z")).toBe(
+      "2029-06-01T09:00:00.000Z"
+    );
+  });
+
+  it("matches an occurrence of a series that repeats every two weeks", () => {
+    expect(recurrenceIdFor({ freq: 2, interval: 2 }, "2027-03-12T13:00:00Z", "2027-03-26T13:00:00Z")).toBe(
+      "2027-03-26T13:00:00.000Z"
+    );
+  });
+
+  it("treats a missing interval as every period", () => {
+    expect(recurrenceIdFor({ freq: 2, interval: 0 }, "2027-03-12T13:00:00Z", "2027-03-19T13:00:00Z")).toBe(
+      "2027-03-19T13:00:00.000Z"
+    );
+  });
+
+  it("matches the last occurrence of a long series", () => {
+    expect(recurrenceIdFor(WEEKLY, "2027-01-08T13:00:00Z", "2027-03-26T13:00:00Z")).toBe(
+      "2027-03-26T13:00:00.000Z"
+    );
+  });
+
+  it("returns null for a time before the series starts", () => {
+    expect(recurrenceIdFor(WEEKLY, "2027-03-12T13:00:00Z", "2027-03-05T13:00:00Z")).toBeNull();
+  });
+
+  it("returns null for a time more than half a day away from any occurrence", () => {
+    expect(recurrenceIdFor(WEEKLY, "2027-03-12T13:00:00Z", "2027-03-21T13:00:00Z")).toBeNull();
+  });
+});
+
 describe("getRecurringSeriesOccurrence", () => {
   const firstOccurrence = {
     uid: "first",
@@ -167,6 +246,168 @@ describe("getRecurringSeriesOccurrence", () => {
   it("returns null instead of throwing when a lookup fails", async () => {
     const bookingRepository = buildBookingRepository({ bookings: [], firstOccurrence });
     bookingRepository.findFirstOriginalByRecurringEventId.mockRejectedValueOnce(new Error("db down"));
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "fourth",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toBeNull();
+  });
+
+  it("uses the series start for the first occurrence itself", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "first", startTime: firstOccurrence.startTime, fromReschedule: null }],
+      firstOccurrence,
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "first",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toEqual({ iCalUID: "first@Cal.diy", recurrenceId: "2027-03-12T13:00:00.000Z" });
+  });
+
+  it("keeps an iCalUID that a calendar provider gave the series", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "second", startTime: new Date("2027-03-19T13:00:00Z"), fromReschedule: null }],
+      firstOccurrence: { ...firstOccurrence, iCalUID: "abc123@google.com" },
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "second",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence?.iCalUID).toBe("abc123@google.com");
+  });
+
+  it("falls back to the first booking's uid when its iCalUID is null", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "second", startTime: new Date("2027-03-19T13:00:00Z"), fromReschedule: null }],
+      firstOccurrence: { ...firstOccurrence, iCalUID: null },
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "second",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence?.iCalUID).toBe(`first@${APP_NAME}`);
+  });
+
+  it("returns null when the event type is no longer recurring", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "second", startTime: new Date("2027-03-19T13:00:00Z"), fromReschedule: null }],
+      firstOccurrence,
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "second",
+      recurringEventId: "series",
+      recurringEvent: null,
+    });
+
+    expect(occurrence).toBeNull();
+  });
+
+  it("returns null when the booking can't be found", async () => {
+    const bookingRepository = buildBookingRepository({ bookings: [], firstOccurrence });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "missing",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toBeNull();
+  });
+
+  it("returns null when a reschedule points to a booking that no longer exists", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "moved", startTime: new Date("2027-03-20T10:00:00Z"), fromReschedule: "deleted" }],
+      firstOccurrence,
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "moved",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toBeNull();
+  });
+
+  it("stops and returns null when reschedules point to each other", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [
+        { uid: "a", startTime: new Date("2027-03-19T13:00:00Z"), fromReschedule: "b" },
+        { uid: "b", startTime: new Date("2027-03-20T13:00:00Z"), fromReschedule: "a" },
+      ],
+      firstOccurrence,
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "a",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toBeNull();
+    expect(bookingRepository.findStartTimeAndFromRescheduleByUid).toHaveBeenCalledTimes(50);
+  });
+
+  it("follows a long chain of reschedules back to the original time", async () => {
+    const chain = Array.from({ length: 20 }, (_, i) => ({
+      uid: `move-${i}`,
+      startTime: new Date(`2027-03-2${i % 10}T10:00:00Z`),
+      fromReschedule: i === 0 ? null : `move-${i - 1}`,
+    }));
+    chain[0].startTime = new Date("2027-03-19T13:00:00Z");
+    const bookingRepository = buildBookingRepository({ bookings: chain, firstOccurrence });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "move-19",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence?.recurrenceId).toBe("2027-03-19T13:00:00.000Z");
+  });
+
+  it("returns null when the original time no longer matches any occurrence", async () => {
+    const bookingRepository = buildBookingRepository({
+      bookings: [{ uid: "odd", startTime: new Date("2027-03-22T13:00:00Z"), fromReschedule: null }],
+      firstOccurrence,
+    });
+
+    const occurrence = await getRecurringSeriesOccurrence({
+      bookingRepository,
+      bookingUid: "odd",
+      recurringEventId: "series",
+      recurringEvent: WEEKLY,
+    });
+
+    expect(occurrence).toBeNull();
+  });
+
+  it("returns null instead of throwing when following a reschedule fails", async () => {
+    const bookingRepository = buildBookingRepository({ bookings: [], firstOccurrence });
+    bookingRepository.findStartTimeAndFromRescheduleByUid.mockRejectedValueOnce(new Error("db down"));
 
     const occurrence = await getRecurringSeriesOccurrence({
       bookingRepository,

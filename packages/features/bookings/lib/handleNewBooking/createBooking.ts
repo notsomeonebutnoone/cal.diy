@@ -35,6 +35,7 @@ type CreateBookingParams = {
     isConfirmedByDefault: boolean;
     paymentAppData: PaymentAppData;
   };
+  keepOriginalBookingUntilConfirmed?: boolean;
   input: {
     bookerEmail: AwaitedBookingData["email"];
     rescheduleReason: AwaitedBookingData["rescheduleReason"];
@@ -68,6 +69,7 @@ const _createBooking = async ({
   rescheduledBy,
   creationSource,
   tracking,
+  keepOriginalBookingUntilConfirmed,
 }: CreateBookingParams & { rescheduledBy: string | undefined }) => {
   updateEventDetails(evt, originalRescheduledBooking);
 
@@ -81,6 +83,7 @@ const _createBooking = async ({
     originalRescheduledBooking,
     creationSource,
     tracking,
+    keepOriginalBookingUntilConfirmed,
   });
 
   return await saveBooking(
@@ -176,6 +179,7 @@ function buildNewBookingData(params: CreateBookingParams) {
     rescheduledBy,
     creationSource,
     tracking,
+    keepOriginalBookingUntilConfirmed,
   } = params;
 
   const attendeesData = getAttendeesData(evt);
@@ -250,7 +254,7 @@ function buildNewBookingData(params: CreateBookingParams) {
       newBookingData.recurringEventId = originalRescheduledBooking.recurringEventId;
     }
 
-    if (!evt.seatsPerTimeSlot && originalRescheduledBooking?.uid) {
+    if (!evt.seatsPerTimeSlot && originalRescheduledBooking?.uid && !keepOriginalBookingUntilConfirmed) {
       originalBookingUpdateDataForCancellation = {
         where: {
           id: originalRescheduledBooking.id,

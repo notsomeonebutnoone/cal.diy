@@ -111,6 +111,7 @@ import { validateBookingTimeIsNotOutOfBounds } from "../handleNewBooking/validat
 import { validateEventLength } from "../handleNewBooking/validateEventLength";
 import handleSeats from "../handleSeats/handleSeats";
 import type { IBookingService } from "../interfaces/IBookingService";
+import { shouldKeepOriginalBookingUntilConfirmed } from "../keepOriginalBookingUntilConfirmed";
 import type { BookingEventHandlerService } from "../onBookingEvents/BookingEventHandlerService";
 import type { BookingRescheduledPayload } from "../onBookingEvents/types";
 import { isWithinMinimumRescheduleNotice } from "../reschedule/isWithinMinimumRescheduleNotice";
@@ -666,14 +667,15 @@ async function handler(
     metadata: eventTypeMetaDataSchemaWithTypedApps.parse(eventType.metadata),
   });
 
-  const { userReschedulingIsOwner, isConfirmedByDefault } = await getRequiresConfirmationFlags({
-    eventType,
-    bookingStartTime: reqBody.start,
-    userId,
-    originalRescheduledBookingOrganizerId: originalRescheduledBooking?.user?.id,
-    paymentAppData,
-    bookerEmail,
-  });
+  const { requiresConfirmation, userReschedulingIsOwner, isConfirmedByDefault } =
+    await getRequiresConfirmationFlags({
+      eventType,
+      bookingStartTime: reqBody.start,
+      userId,
+      originalRescheduledBookingOrganizerId: originalRescheduledBooking?.user?.id,
+      paymentAppData,
+      bookerEmail,
+    });
 
   // For unconfirmed bookings or round robin bookings with the same attendee and timeslot, return the original booking
   if (
@@ -1701,6 +1703,16 @@ async function handler(
 
   let assignmentReason: { reasonEnum: AssignmentReasonEnum; reasonString: string } | undefined;
 
+  const keepOriginalBookingUntilConfirmed = shouldKeepOriginalBookingUntilConfirmed({
+    originalBooking: originalRescheduledBooking,
+    requiresConfirmation,
+    isConfirmedByDefault,
+    requiresPayment:
+      !Number.isNaN(paymentAppData.price) && paymentAppData.price > 0 && !originalRescheduledBooking?.paid,
+    isSeatedEvent: !!eventType.seatsPerTimeSlot,
+    organizerUserId: organizerUser.id,
+  });
+
   try {
     if (!isDryRun) {
       booking = await createBooking({
@@ -1729,6 +1741,7 @@ async function handler(
         originalRescheduledBooking,
         creationSource: input.bookingData.creationSource,
         tracking: reqBody.tracking,
+        keepOriginalBookingUntilConfirmed,
       });
 
       if (booking?.userId) {
@@ -1837,7 +1850,8 @@ async function handler(
   let videoCallUrl;
 
   // this is the actual rescheduling logic
-  if (!eventType.seatsPerTimeSlot && originalRescheduledBooking?.uid) {
+  // A kept original holds its calendar events until the host accepts; handleConfirmation releases them then.
+  if (!eventType.seatsPerTimeSlot && originalRescheduledBooking?.uid && !keepOriginalBookingUntilConfirmed) {
     tracingLogger.silly("Rescheduling booking", originalRescheduledBooking.uid);
     evt = CalendarEventBuilder.fromEvent(evt)
       .withVideoCallDataFromReferences(originalRescheduledBooking.references)

@@ -74,6 +74,7 @@ export const confirmHandler = async ({ ctx, input }: ConfirmOptions) => {
       responses: true,
       metadata: true,
       userPrimaryEmail: true,
+      fromReschedule: true,
       eventType: {
         select: {
           id: true,

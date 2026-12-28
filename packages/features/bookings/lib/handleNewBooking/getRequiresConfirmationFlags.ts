@@ -35,6 +35,10 @@ export async function getRequiresConfirmationFlags({
 
   return {
     /**
+     * The event type asks the host to approve this booking
+     */
+    requiresConfirmation: !!requiresConfirmation,
+    /**
      * Organizer of the booking is rescheduling
      */
     userReschedulingIsOwner,

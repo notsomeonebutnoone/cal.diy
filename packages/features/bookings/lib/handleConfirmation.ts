@@ -2,6 +2,7 @@ import { eventTypeAppMetadataOptionalSchema } from "@calcom/app-store/zod-utils"
 import { sendScheduledEmailsAndSMS } from "@calcom/emails/email-manager";
 import type { EventManagerUser } from "@calcom/features/bookings/lib/EventManager";
 import EventManager from "@calcom/features/bookings/lib/EventManager";
+import { BookingRepository } from "@calcom/features/bookings/repositories/BookingRepository";
 import getWebhooks from "@calcom/features/webhooks/lib/getWebhooks";
 import { scheduleTrigger } from "@calcom/features/webhooks/lib/scheduleTrigger";
 import sendPayload from "@calcom/features/webhooks/lib/sendOrSchedulePayload";
@@ -20,6 +21,7 @@ import type { AdditionalInformation, CalendarEvent } from "@calcom/types/Calenda
 import { getCalEventResponses } from "./getCalEventResponses";
 import { handleAppsStatus } from "./handleNewBooking/handleAppsStatus";
 import { scheduleNoShowTriggers } from "./handleNewBooking/scheduleNoShowTriggers";
+import { releaseOriginalBookingKeptUntilConfirmed } from "./keepOriginalBookingUntilConfirmed";
 
 export async function handleConfirmation(args: {
   user: EventManagerUser & { username: string | null };
@@ -55,6 +57,7 @@ export async function handleConfirmation(args: {
     userId: number | null;
     location: string | null;
     status: BookingStatus;
+    fromReschedule?: string | null;
   };
   paid?: boolean;
   emailsEnabled?: boolean;
@@ -78,6 +81,15 @@ export async function handleConfirmation(args: {
   const apps = eventTypeAppMetadataOptionalSchema.parse(eventTypeMetadata?.apps);
   const eventManager = new EventManager(user, apps);
   const areCalendarEventsEnabled = platformClientParams?.areCalendarEventsEnabled ?? true;
+  if (booking.fromReschedule) {
+    // Remove the kept original's events before creating the new ones, since both share the same iCalUID.
+    await releaseOriginalBookingKeptUntilConfirmed({
+      bookingRepository: new BookingRepository(prisma),
+      eventManager,
+      evt,
+      originalBookingUid: booking.fromReschedule,
+    });
+  }
   const scheduleResult = await eventManager.create(evt, { skipCalendarEvent: !areCalendarEventsEnabled });
   const results = scheduleResult.results;
   const metadata: AdditionalInformation = {};

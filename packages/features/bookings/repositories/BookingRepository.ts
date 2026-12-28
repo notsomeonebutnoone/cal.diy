@@ -1561,6 +1561,17 @@ export class BookingRepository implements IBookingRepository {
     });
   }
 
+  /**
+   * Cancel a still-accepted booking that a confirmed reschedule replaces.
+   * The status condition makes this a no-op when the booking was already cancelled or is confirmed twice.
+   */
+  async cancelAcceptedBookingReplacedByReschedule({ uid }: { uid: string }): Promise<{ count: number }> {
+    return await this.prismaClient.booking.updateMany({
+      where: { uid, status: BookingStatus.ACCEPTED },
+      data: { status: BookingStatus.CANCELLED, rescheduled: true },
+    });
+  }
+
   async updateNoShowHost({
     bookingUid,
     noShowHost,
